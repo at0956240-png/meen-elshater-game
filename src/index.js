@@ -1,291 +1,37 @@
-const json = (data, status = 200) =>
-  new Response(JSON.stringify(data), {
-    status,
-    headers: {
-      "Content-Type": "application/json; charset=utf-8",
-      "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Headers": "Content-Type, Authorization",
-      "Access-Control-Allow-Methods": "GET, POST, OPTIONS"
-    }
-  });
-
-const randomId = () => crypto.randomUUID();
-
-const hex = (buffer) =>
-  [...new Uint8Array(buffer)]
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-
-async function hashPassword(password, salt) {
-  const encoder = new TextEncoder();
-  const key = await crypto.subtle.importKey(
-    "raw",
-    encoder.encode(password),
-    "PBKDF2",
-    false,
-    ["deriveBits"]
-  );
-
-  const bits = await crypto.subtle.deriveBits(
-    {
-      name: "PBKDF2",
-      salt: encoder.encode(salt),
-      iterations: 100000,
-      hash: "SHA-256"
-    },
-    key,
-    256
-  );
-
-  return hex(bits);
+const LEVELS = [
+ {name:'حديقة الحيوانات',a:'/levels/01-a.svg',b:'/levels/01-b.svg',spots:[[.20,.25],[.50,.25],[.80,.25],[.30,.72],[.70,.72]]},
+ {name:'الشاطئ',a:'/levels/02-a.svg',b:'/levels/02-b.svg',spots:[[.20,.25],[.50,.25],[.80,.25],[.30,.72],[.70,.72]]},
+ {name:'الفضاء',a:'/levels/03-a.svg',b:'/levels/03-b.svg',spots:[[.20,.25],[.50,.25],[.80,.25],[.30,.72],[.70,.72]]},
+ {name:'الغابة',a:'/levels/04-a.svg',b:'/levels/04-b.svg',spots:[[.20,.25],[.50,.25],[.80,.25],[.30,.72],[.70,.72]]},
+ {name:'مدينة الملاهي',a:'/levels/05-a.svg',b:'/levels/05-b.svg',spots:[[.20,.25],[.50,.25],[.80,.25],[.30,.72],[.70,.72]]},
+ {name:'المطبخ',a:'/levels/06-a.svg',b:'/levels/06-b.svg',spots:[[.20,.25],[.50,.25],[.80,.25],[.30,.72],[.70,.72]]},
+ {name:'جزيرة القراصنة',a:'/levels/07-a.svg',b:'/levels/07-b.svg',spots:[[.20,.25],[.50,.25],[.80,.25],[.30,.72],[.70,.72]]},
+ {name:'محطة القطار',a:'/levels/08-a.svg',b:'/levels/08-b.svg',spots:[[.20,.25],[.50,.25],[.80,.25],[.30,.72],[.70,.72]]},
+ {name:'عالم البحار',a:'/levels/09-a.svg',b:'/levels/09-b.svg',spots:[[.20,.25],[.50,.25],[.80,.25],[.30,.72],[.70,.72]]},
+ {name:'القلعة',a:'/levels/10-a.svg',b:'/levels/10-b.svg',spots:[[.20,.25],[.50,.25],[.80,.25],[.30,.72],[.70,.72]]}
+];
+const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store'}});
+const id=()=>crypto.randomUUID();
+const hex=buf=>[...new Uint8Array(buf)].map(x=>x.toString(16).padStart(2,'0')).join('');
+async function digest(s){return hex(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s)));}
+async function passwordHash(password,salt){const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(password),'PBKDF2',false,['deriveBits']);const bits=await crypto.subtle.deriveBits({name:'PBKDF2',salt:new TextEncoder().encode(salt),iterations:120000,hash:'SHA-256'},key,256);return hex(bits);}
+function cookie(req){return (req.headers.get('Cookie')||'').split(';').map(x=>x.trim()).find(x=>x.startsWith('ms_token='))?.slice(9)||'';}
+async function auth(req,env){const token=cookie(req)||req.headers.get('Authorization')?.replace(/^Bearer\s+/i,'');if(!token)return null;const th=await digest(token);const row=await env.DB.prepare('SELECT u.id,u.username,u.gems,u.total_score,p.current_level,p.total_wins FROM auth_sessions s JOIN users u ON u.id=s.user_id LEFT JOIN game_progress p ON p.user_id=u.id WHERE s.token_hash=? AND s.expires_at>?').bind(th,Date.now()).first();return row?{...row,current_level:row.current_level||1,total_wins:row.total_wins||0}:null;}
+const dayNow=()=>new Date().toISOString().slice(0,10);
+async function finalizeYesterday(env){for(let back=1;back<=30;back++){const day=new Date(Date.now()-back*86400000).toISOString().slice(0,10);const exists=await env.DB.prepare('SELECT day FROM daily_winners WHERE day=?').bind(day).first();if(exists)continue;const top=await env.DB.prepare('SELECT user_id FROM daily_scores WHERE played_at=? ORDER BY score DESC, completion_time ASC LIMIT 1').bind(day).first();if(top){const award=await env.DB.prepare('INSERT OR IGNORE INTO daily_winners(day,user_id,prize_gems) VALUES(?,?,100)').bind(day,top.user_id).run();if(award.meta?.changes===1)await env.DB.prepare('UPDATE users SET gems=gems+100 WHERE id=?').bind(top.user_id).run();}}}
+async function handle(req,env){const url=new URL(req.url),path=url.pathname;if(path==='/api/health')return json({success:true,worker:'running',database:'connected'});
+ if(path==='/api/register'&&req.method==='POST'){const b=await req.json().catch(()=>({}));const username=String(b.username||'').trim(),password=String(b.password||'');if(!/^[\p{L}\p{N}_]{3,18}$/u.test(username)||password.length<6||password.length>100)return json({error:'اسم المستخدم 3 إلى 18 حرفًا، وكلمة المرور 6 أحرف على الأقل'},400);const salt=id(),uid=id(),hash=await passwordHash(password,salt);try{await env.DB.batch([env.DB.prepare('INSERT INTO users(id,username,password_hash,salt,gems,total_score,created_at) VALUES(?,?,?,?,20,0,?)').bind(uid,username,hash,salt,Date.now()),env.DB.prepare('INSERT INTO game_progress(user_id,current_level,total_wins) VALUES(?,1,0)').bind(uid)]);}catch{return json({error:'اسم المستخدم مستخدم بالفعل'},409);}return await loginToken(uid,username,env);}
+ if(path==='/api/login'&&req.method==='POST'){const b=await req.json().catch(()=>({}));const username=String(b.username||'').trim(),password=String(b.password||'');const u=await env.DB.prepare('SELECT id,username,password_hash,salt FROM users WHERE username=?').bind(username).first();if(!u||await passwordHash(password,u.salt)!==u.password_hash)return json({error:'اسم المستخدم أو كلمة المرور غير صحيحة'},401);return await loginToken(u.id,u.username,env);}
+ if(path==='/api/logout'&&req.method==='POST'){const token=cookie(req)||req.headers.get('Authorization')?.replace(/^Bearer\s+/i,'');if(token)await env.DB.prepare('DELETE FROM auth_sessions WHERE token_hash=?').bind(await digest(token)).run();return new Response(JSON.stringify({success:true}),{headers:{'content-type':'application/json','set-cookie':'ms_token=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0'}});}
+ const user=await auth(req,env);
+ if(path==='/api/me'){if(!user)return json({user:null});return json({user});}
+ if(path==='/api/leaderboard'){await finalizeYesterday(env);const day=dayNow();const rows=await env.DB.prepare('SELECT u.username,d.score,d.completion_time FROM daily_scores d JOIN users u ON u.id=d.user_id WHERE d.played_at=? ORDER BY d.score DESC,d.completion_time ASC LIMIT 20').bind(day).all();const winners=await env.DB.prepare('SELECT u.username,w.day,w.prize_gems FROM daily_winners w JOIN users u ON u.id=w.user_id ORDER BY w.day DESC LIMIT 7').all();return json({day,leaders:rows.results||[],recentWinners:winners.results||[],prize:100});}
+ if(!user)return json({error:'سجل الدخول أولًا'},401);
+ if(path==='/api/start'&&req.method==='POST'){const level=Math.max(1,Math.min(10,Number(user.current_level)||1));const sid=id();await env.DB.prepare('INSERT INTO play_sessions(id,user_id,level,started_at,found_json) VALUES(?,?,?,?,?)').bind(sid,user.id,level,Date.now(),'[]').run();const L=LEVELS[level-1];return json({sessionId:sid,level,name:L.name,imageA:L.a,imageB:L.b,found:[],seconds:90+level*5});}
+ if(path==='/api/find'&&req.method==='POST'){const b=await req.json().catch(()=>({}));const s=await env.DB.prepare('SELECT * FROM play_sessions WHERE id=? AND user_id=? AND finished=0').bind(String(b.sessionId||''),user.id).first();if(!s)return json({error:'الجولة غير صالحة'},404);const found=JSON.parse(s.found_json||'[]'),L=LEVELS[s.level-1],x=Number(b.x),y=Number(b.y);if(!Number.isFinite(x)||!Number.isFinite(y)||x<0||x>1||y<0||y>1)return json({error:'مكان غير صالح'},400);let hit=-1;for(let i=0;i<L.spots.length;i++){const [sx,sy]=L.spots[i];if(!found.includes(i)&&Math.hypot(x-sx,y-sy)<.075){hit=i;break;}}if(hit<0)return json({hit:false,found:found.length});found.push(hit);await env.DB.prepare('UPDATE play_sessions SET found_json=? WHERE id=?').bind(JSON.stringify(found),s.id).run();return json({hit:true,found:found.length,index:hit,complete:found.length===5});}
+ if(path==='/api/hint'&&req.method==='POST'){const b=await req.json().catch(()=>({}));const s=await env.DB.prepare('SELECT * FROM play_sessions WHERE id=? AND user_id=? AND finished=0').bind(String(b.sessionId||''),user.id).first();if(!s)return json({error:'الجولة غير صالحة'},404);const found=JSON.parse(s.found_json||'[]'),type=b.type==='time'?'time':'reveal',cost=type==='time'?15:10;if(user.gems<cost)return json({error:'الجواهر غير كافية'},400);await env.DB.prepare('UPDATE users SET gems=gems-? WHERE id=?').bind(cost,user.id).run();await env.DB.prepare('UPDATE play_sessions SET hints_used=hints_used+1 WHERE id=?').bind(s.id).run();if(type==='time')return json({success:true,type,extraSeconds:30,gems:user.gems-cost});const i=LEVELS[s.level-1].spots.findIndex((_,n)=>!found.includes(n));return json({success:true,type,index:i,location:LEVELS[s.level-1].spots[i],gems:user.gems-cost});}
+ if(path==='/api/complete'&&req.method==='POST'){const b=await req.json().catch(()=>({}));const s=await env.DB.prepare('SELECT * FROM play_sessions WHERE id=? AND user_id=? AND finished=0').bind(String(b.sessionId||''),user.id).first();if(!s)return json({error:'الجولة غير صالحة أو منتهية'},404);const found=JSON.parse(s.found_json||'[]');if(found.length!==5)return json({error:'اعثر على الاختلافات الخمسة أولًا'},400);const elapsed=Math.max(1,Math.floor((Date.now()-s.started_at)/1000));const score=Math.max(50,Math.round(500+(s.level*50)-(elapsed*2)-(s.hints_used*35)));const now=dayNow();await env.DB.batch([env.DB.prepare('UPDATE play_sessions SET finished=1 WHERE id=?').bind(s.id),env.DB.prepare('INSERT INTO daily_scores(id,user_id,score,completion_time,played_at) VALUES(?,?,?,?,?)').bind(id(),user.id,score,elapsed,now),env.DB.prepare('UPDATE users SET total_score=total_score+? WHERE id=?').bind(score,user.id),env.DB.prepare('UPDATE game_progress SET current_level=MIN(10,MAX(current_level,?)),total_wins=total_wins+1 WHERE user_id=?').bind(Math.min(10,s.level+1),user.id)]);const updated=await env.DB.prepare('SELECT gems,total_score FROM users WHERE id=?').bind(user.id).first();return json({success:true,score,elapsed,gems:updated.gems,totalScore:updated.total_score,nextLevel:Math.min(10,s.level+1)});}
+ return json({error:'Not found'},404);
 }
-
-async function hashToken(token) {
-  const data = new TextEncoder().encode(token);
-  return hex(await crypto.subtle.digest("SHA-256", data));
-}
-
-async function createSession(env, userId) {
-  const token = randomId() + randomId();
-  const now = Math.floor(Date.now() / 1000);
-  const tokenHash = await hashToken(token);
-
-  await env.DB.prepare(`
-    INSERT INTO auth_sessions
-    (id, user_id, token_hash, expires_at, created_at)
-    VALUES (?, ?, ?, ?, ?)
-  `).bind(
-    randomId(),
-    userId,
-    tokenHash,
-    now + 60 * 60 * 24 * 30,
-    now
-  ).run();
-
-  return token;
-}
-
-async function getUser(request, env) {
-  const auth = request.headers.get("Authorization") || "";
-  const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
-
-  if (!token) return null;
-
-  const tokenHash = await hashToken(token);
-  const now = Math.floor(Date.now() / 1000);
-
-  const session = await env.DB.prepare(`
-    SELECT users.id, users.username, users.gems,
-           users.total_score, users.created_at
-    FROM auth_sessions
-    JOIN users ON users.id = auth_sessions.user_id
-    WHERE auth_sessions.token_hash = ?
-      AND auth_sessions.expires_at > ?
-  `).bind(tokenHash, now).first();
-
-  return session || null;
-}
-
-async function handleApi(request, env) {
-  const url = new URL(request.url);
-  const path = url.pathname;
-
-  if (request.method === "OPTIONS") {
-    return new Response(null, {
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Headers": "Content-Type, Authorization",
-        "Access-Control-Allow-Methods": "GET, POST, OPTIONS"
-      }
-    });
-  }
-
-  if (path === "/api/health") {
-    try {
-      await env.DB.prepare("SELECT 1").first();
-      return json({
-        success: true,
-        worker: "running",
-        database: "connected"
-      });
-    } catch {
-      return json({
-        success: false,
-        worker: "running",
-        database: "error"
-      }, 500);
-    }
-  }
-
-  if (path === "/api/register" && request.method === "POST") {
-    try {
-      const body = await request.json();
-      const username = String(body.username || "").trim();
-      const password = String(body.password || "");
-
-      if (!/^[a-zA-Z0-9_]{3,20}$/.test(username)) {
-        return json({
-          success: false,
-          message: "اسم المستخدم يجب أن يكون من 3 إلى 20 حرفًا أو رقمًا أو _"
-        }, 400);
-      }
-
-      if (password.length < 6 || password.length > 128) {
-        return json({
-          success: false,
-          message: "كلمة المرور يجب أن تكون 6 أحرف على الأقل"
-        }, 400);
-      }
-
-      const existing = await env.DB.prepare(
-        "SELECT id FROM users WHERE username = ? COLLATE NOCASE"
-      ).bind(username).first();
-
-      if (existing) {
-        return json({
-          success: false,
-          message: "اسم المستخدم مستخدم بالفعل"
-        }, 409);
-      }
-
-      const id = randomId();
-      const salt = randomId();
-      const passwordHash = await hashPassword(password, salt);
-      const now = Math.floor(Date.now() / 1000);
-
-      await env.DB.prepare(`
-        INSERT INTO users
-        (id, username, password_hash, salt, gems, total_score, created_at)
-        VALUES (?, ?, ?, ?, 0, 0, ?)
-      `).bind(id, username, passwordHash, salt, now).run();
-
-      await env.DB.prepare(`
-        INSERT INTO game_progress
-        (user_id, current_level, total_wins)
-        VALUES (?, 1, 0)
-      `).bind(id).run();
-
-      const token = await createSession(env, id);
-
-      return json({
-        success: true,
-        message: "تم إنشاء الحساب بنجاح",
-        token,
-        user: {
-          id,
-          username,
-          gems: 0,
-          total_score: 0
-        }
-      }, 201);
-    } catch (error) {
-      return json({
-        success: false,
-        message: "حدث خطأ أثناء إنشاء الحساب"
-      }, 500);
-    }
-  }
-
-  if (path === "/api/login" && request.method === "POST") {
-    try {
-      const body = await request.json();
-      const username = String(body.username || "").trim();
-      const password = String(body.password || "");
-
-      const user = await env.DB.prepare(`
-        SELECT id, username, password_hash, salt,
-               gems, total_score, created_at
-        FROM users
-        WHERE username = ? COLLATE NOCASE
-      `).bind(username).first();
-
-      if (!user) {
-        return json({
-          success: false,
-          message: "اسم المستخدم أو كلمة المرور غير صحيحة"
-        }, 401);
-      }
-
-      const passwordHash = await hashPassword(password, user.salt);
-
-      if (passwordHash !== user.password_hash) {
-        return json({
-          success: false,
-          message: "اسم المستخدم أو كلمة المرور غير صحيحة"
-        }, 401);
-      }
-
-      const token = await createSession(env, user.id);
-
-      return json({
-        success: true,
-        message: "تم تسجيل الدخول بنجاح",
-        token,
-        user: {
-          id: user.id,
-          username: user.username,
-          gems: user.gems,
-          total_score: user.total_score
-        }
-      });
-    } catch {
-      return json({
-        success: false,
-        message: "حدث خطأ أثناء تسجيل الدخول"
-      }, 500);
-    }
-  }
-
-  if (path === "/api/me" && request.method === "GET") {
-    const user = await getUser(request, env);
-
-    if (!user) {
-      return json({
-        success: false,
-        message: "يجب تسجيل الدخول"
-      }, 401);
-    }
-
-    return json({
-      success: true,
-      user
-    });
-  }
-
-  if (path === "/api/logout" && request.method === "POST") {
-    const auth = request.headers.get("Authorization") || "";
-    const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
-
-    if (token) {
-      const tokenHash = await hashToken(token);
-      await env.DB.prepare(
-        "DELETE FROM auth_sessions WHERE token_hash = ?"
-      ).bind(tokenHash).run();
-    }
-
-    return json({
-      success: true,
-      message: "تم تسجيل الخروج"
-    });
-  }
-
-  return null;
-}
-
-export default {
-  async fetch(request, env) {
-    const url = new URL(request.url);
-
-    if (url.pathname.startsWith("/api/")) {
-      const response = await handleApi(request, env);
-      if (response) return response;
-
-      return json({
-        success: false,
-        message: "المسار غير موجود"
-      }, 404);
-    }
-
-    return env.ASSETS.fetch(request);
-  }
-};
+async function loginToken(uid,username,env){const token=Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,'0')).join(''),th=await digest(token);await env.DB.prepare('INSERT INTO auth_sessions(id,user_id,token_hash,expires_at,created_at) VALUES(?,?,?,?,?)').bind(id(),uid,th,Date.now()+30*86400000,Date.now()).run();return new Response(JSON.stringify({success:true,username}),{headers:{'content-type':'application/json','set-cookie':`ms_token=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000`}});}
+export default {async fetch(req,env){try{return await handle(req,env);}catch(e){return json({error:'حدث خطأ في الخادم',detail:String(e?.message||e)},500);}}};
