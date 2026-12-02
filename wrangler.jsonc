@@ -1,0 +1,18 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "meen-elshater-game",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-02",
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "meen-elshater-db",
+      "database_id": "2464b909-2e18-40db-abc0-0a2028db068b"
+    }
+  ]
+}
